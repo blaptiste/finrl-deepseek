@@ -1,0 +1,34 @@
+# Données lourdes
+data/fnspid/
+data/sentiment_cache.parquet
+data/daily_sentiment.parquet
+data/sentiment_partial.parquet
+data/daily_sentiment.parquet
+
+# Modèles entraînés (trop lourds pour GitHub)
+models/
+
+# Logs TensorBoard
+logs/
+
+# Résultats bruts
+results/*.npy
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+
+# ZIP soumission
+paper/*.zip
+
+# MiKTeX / LaTeX
+paper/*.aux
+paper/*.log
+paper/*.bbl
+paper/*.blg
+paper/*.out
+paper/*.toc
+paper/*.synctex.gz

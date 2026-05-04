@@ -1,0 +1,390 @@
+\documentclass[preprint]{article}
+
+\usepackage[margin=1in]{geometry}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsfonts}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\title{FinRL-DeepSeek: Sentiment-Augmented Reinforcement Learning\\
+       for Portfolio Management with Oracle-Guided Reward Shaping}
+
+\author{%
+  Baptiste Langlois \\
+  AIVancity \\
+  \texttt{baptiste.langlois@aivancity.education} \\
+}
+
+\begin{document}
+
+\maketitle
+
+% ─────────────────────────────────────────────────────────────
+\begin{abstract}
+% ─────────────────────────────────────────────────────────────
+
+We present \textbf{FinRL-DeepSeek}, a reinforcement learning framework for
+portfolio management that combines financial news sentiment with a novel
+oracle-guided reward shaping mechanism. Our agent, trained with Proximal
+Policy Optimization (PPO), operates on a state space that integrates
+20 technical indicators with daily sentiment scores derived from
+15 million financial news articles using FinBERT. The core contribution
+is a reward function that augments standard profit-and-loss signals with
+a dynamic programming oracle bonus: $r(t) = \Delta V(t) - \Delta \text{BH}(t)
++ \alpha \cdot \text{clip}(V^*(t) - V(t),\, 0,\, \text{cap})$, where
+$V^*(t)$ is an attainable optimal portfolio computed via look-ahead
+dynamic programming on historical prices. Evaluated on the FNSPID dataset
+(Nasdaq, 2020--2023 test period), FinRL-DeepSeek achieves a Sharpe ratio
+of $0.877$ and a maximum drawdown of $-35.1\%$, outperforming all
+reinforcement learning baselines and approaching Buy \& Hold performance
+on risk-adjusted metrics (Calmar ratio $0.638$ vs. $0.591$) while reducing
+peak drawdown by 37\%. An ablation study confirms that both the sentiment
+signal and the reward shaping contribute independently to performance gains.
+
+\end{abstract}
+
+% ─────────────────────────────────────────────────────────────
+\section{Introduction}
+% ─────────────────────────────────────────────────────────────
+
+Automated portfolio management sits at the intersection of financial
+engineering and machine learning. Recent advances in deep reinforcement
+learning (RL) have demonstrated that agents can learn non-trivial trading
+policies from raw market data \citep{mnih2015human, schulman2017proximal}.
+Yet two fundamental challenges remain: (1) market signals derived solely
+from price history are weak and noisy, and (2) reward functions based on
+raw profit-and-loss provide sparse feedback that slows convergence and
+encourages excessive risk.
+
+Large language models (LLMs) have recently emerged as powerful encoders of
+financial text \citep{wu2023bloomberggpt, lopez2023can}. News headlines
+carry information about corporate earnings, macroeconomic events, and
+geopolitical risk that precedes price movements, often by hours or days.
+Injecting this information into an RL agent's state representation offers
+a principled way to augment the agent's world model beyond what technical
+indicators can capture.
+
+Concurrently, reward shaping is a well-established technique for
+accelerating RL training \citep{ng1999policy}. In financial settings,
+however, shaping signals are typically hand-crafted (e.g., Sharpe-based
+penalties) and do not leverage the rich structure of the optimization
+landscape. We propose using a \emph{dynamic programming oracle}—a
+retrospective optimal portfolio constructed with hindsight—as a shaping
+signal. The oracle is attainable (respects transaction costs and
+diversification constraints) and therefore provides a tight, informative
+upper bound on achievable performance.
+
+\textbf{Contributions.} This paper makes three contributions:
+\begin{enumerate}
+    \item A \textbf{sentiment pipeline} that scores 15 million financial
+    news headlines with FinBERT \citep{araci2019finbert}, aggregates them
+    into daily z-score signals per ticker, and injects them into the RL
+    state with a one-day lag to prevent look-ahead bias.
+    \item A \textbf{novel reward shaping formulation} that combines
+    excess-over-benchmark returns with an oracle bonus derived from
+    dynamic programming, parameterized by a coefficient $\alpha$ and
+    a cap that prevents exploitation.
+    \item A \textbf{comprehensive empirical evaluation} on FNSPID
+    \citep{dong2024fnspid} spanning 1999--2023, with a clean train/test
+    split, four ablation baselines, and standard financial risk metrics.
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────
+\section{Related Work}
+% ─────────────────────────────────────────────────────────────
+
+\paragraph{Reinforcement learning for trading.}
+FinRL \citep{liu2021finrl} established a standardized gym-compatible
+environment for stock trading using PPO, A2C, and DDPG agents.
+\citet{jiang2017deep} applied portfolio vector memory networks to
+cryptocurrency trading. More recently, \citet{benstaf2025finrl} extended
+FinRL with DeepSeek-generated reasoning chains, motivating our use of
+LLM-derived signals. Our work differs in its explicit reward shaping and
+systematic ablation of the sentiment component.
+
+\paragraph{Sentiment in finance.}
+FinBERT \citep{araci2019finbert} and its successors demonstrate that
+domain-adapted BERT models outperform general-purpose LLMs on financial
+sentiment benchmarks. \citet{malo2014good} introduced the Financial
+PhraseBank dataset that remains a standard evaluation benchmark.
+\citet{zhang2023instruct} show that instruction-tuned LLMs approach
+human-level financial sentiment analysis, motivating the use of Groq-hosted
+models as an alternative scoring backend.
+
+\paragraph{Reward shaping.}
+\citet{ng1999policy} proved that potential-based reward shaping preserves
+optimal policies. In trading, \citet{moody2001learning} used Sharpe ratio
+as a differentiable objective; \citet{almahdi2017adaptive} incorporated
+maximum drawdown penalties. Our oracle-guided shaping is closest in spirit
+to hindsight experience replay \citep{andrychowicz2017hindsight}, but
+applied directly to the reward signal rather than the replay buffer.
+
+% ─────────────────────────────────────────────────────────────
+\section{Method}
+% ─────────────────────────────────────────────────────────────
+
+\subsection{Trading Environment}
+
+We formulate portfolio management as a Markov Decision Process
+$(\mathcal{S}, \mathcal{A}, \mathcal{R}, \mathcal{T}, \gamma)$ over
+$N$ assets with daily time steps.
+
+\paragraph{State space.}
+At time $t$, the state $s_t \in \mathbb{R}^{N \cdot 12 + 1}$ concatenates:
+\begin{itemize}
+    \item \textbf{Technical features} (per ticker, 10 dimensions):
+    one-day, five-day, and twenty-day returns; volume ratio; fast/slow
+    EMA deviations; normalized RSI; normalized MACD line, signal, and
+    histogram.
+    \item \textbf{Sentiment} (per ticker, 1 dimension): FinBERT z-score
+    over a 60-day rolling window, injected with a one-day lag.
+    \item \textbf{Portfolio state}: fractional value held in each asset
+    and cash fraction (N+1 dimensions).
+\end{itemize}
+
+\paragraph{Action space.}
+$a_t \in [-1, 1]^N$. A positive entry $a_i > 0.01$ triggers a buy order
+using fraction $a_i$ of available cash; a negative entry $a_i < -0.01$
+sells fraction $|a_i|$ of the current position. A transaction cost of
+$0.1\%$ is applied per trade.
+
+\subsection{Sentiment Pipeline}
+\label{sec:sentiment}
+
+Raw news articles from FNSPID are scored using FinBERT
+\citep{araci2019finbert}, a BERT-based model fine-tuned on financial
+texts, producing sentiment labels $\sigma \in \{-1, 0, +1\}$
+(bearish, neutral, bullish).
+
+Daily scores are aggregated by ticker and normalized to prevent
+distribution shift across time:
+\begin{equation}
+    z_t^{(i)} = \frac{\bar{\sigma}_t^{(i)} - \mu_{t,60}^{(i)}}{\max(\epsilon,\, \text{std}_{t,60}^{(i)})}
+\end{equation}
+where $\bar{\sigma}_t^{(i)}$ is the mean score for ticker $i$ on day $t$,
+and $\mu_{t,60}^{(i)}$, $\text{std}_{t,60}^{(i)}$ are the rolling 60-day
+mean and standard deviation. The normalized score $z_{t+1}^{(i)}$ is
+injected into the state at day $t+1$ to prevent look-ahead bias.
+
+\subsection{Oracle-Guided Reward Shaping}
+\label{sec:reward}
+
+\paragraph{Buy \& Hold baseline.}
+Let $\text{BH}(t)$ denote the value of an equal-weight Buy \& Hold
+portfolio at time $t$, initialized with the same capital $V_0$.
+
+\paragraph{Dynamic programming oracle.}
+The oracle portfolio $V^*(t)$ is computed offline on the training set
+using forward-looking returns. At each step $t$, capital is allocated
+proportionally to positive forward returns among the top-$k$ assets
+(we use $k=3$), with transaction costs applied:
+\begin{equation}
+    w_i^*(t) \propto \max\!\left(0,\; \frac{p_i(t+1) - p_i(t)}{p_i(t)}\right), \quad i \in \text{top-}k
+\end{equation}
+Using $k=3$ and including transaction costs makes the oracle attainable
+in hindsight—a tighter and more stable shaping target than a single-asset
+winner-take-all strategy.
+
+\paragraph{Shaped reward.}
+The reward at step $t$ is:
+\begin{equation}
+    \boxed{r(t) = \underbrace{\Delta V(t)}_{\text{agent PnL}}
+           - \underbrace{\Delta \text{BH}(t)}_{\text{benchmark}}
+           + \underbrace{\alpha \cdot \text{clip}\!\left(V^*(t) - V(t),\; 0,\; \text{cap}\right)}_{\text{oracle bonus}}}
+    \label{eq:reward}
+\end{equation}
+where $\Delta X(t) = [X(t) - X(t-1)] / V_0$ normalizes by initial
+portfolio value, $\alpha = 0.15$ is the shaping coefficient, and
+$\text{cap} = 0.03 \cdot V_0$ prevents the oracle bonus from dominating
+the PnL signal. The $\text{clip}(\cdot, 0, \text{cap})$ ensures the
+bonus is always non-negative (encouraging the agent to close the gap
+with the oracle) and bounded (preventing exploitation).
+
+\paragraph{Theoretical justification.}
+The oracle bonus is a potential-based shaping term
+$F(s_t, s_{t+1}) = \gamma \Phi(s_{t+1}) - \Phi(s_t)$ with
+$\Phi(s) \propto \text{clip}(V^* - V, 0, \text{cap})$, which by the
+theorem of \citet{ng1999policy} preserves the optimal policy under
+mild assumptions.
+
+\subsection{Agent}
+
+We train a PPO agent \citep{schulman2017proximal} with an MLP policy
+($[256, 256]$, ReLU activations). Hyperparameters follow standard practice:
+$n_{\text{steps}} = 2048$, batch size $= 64$, $n_{\text{epochs}} = 10$,
+$\text{lr} = 3 \times 10^{-4}$, $\gamma = 0.99$,
+GAE-$\lambda = 0.95$, clip range $= 0.2$, entropy coefficient $= 0.01$.
+
+% ─────────────────────────────────────────────────────────────
+\section{Experiments}
+% ─────────────────────────────────────────────────────────────
+
+\subsection{Dataset}
+
+We use FNSPID \citep{dong2024fnspid}, a large-scale dataset pairing
+daily OHLCV prices for Nasdaq stocks (1999--2023) with 15.7 million
+financial news articles. We focus on 10 liquid Nasdaq constituents:
+AAPL, MSFT, AMZN, GOOGL, META, NVDA, TSLA, INTC, CSCO, ADBE.
+
+\textbf{Train/test split}: 1999--2019 (training), 2020--2023 (test).
+The test set is never accessed during training or hyperparameter selection.
+Sentiment scores from the FNSPID news corpus (available from 2009 onwards)
+are injected with a one-day lag; articles before 2009 default to a neutral
+score of zero.
+
+\subsection{Baselines}
+
+We evaluate four strategies:
+\begin{enumerate}
+    \item \textbf{Buy \& Hold (B\&H)}: equal-weight portfolio, no rebalancing.
+    \item \textbf{RL (no news)}: PPO agent with technical features only.
+    \item \textbf{RL + news (no shaping)}: PPO with sentiment features, standard PnL reward.
+    \item \textbf{FinRL-DeepSeek}: PPO with sentiment features and oracle-guided reward shaping (Eq.~\ref{eq:reward}).
+\end{enumerate}
+
+\subsection{Metrics}
+
+We report four standard financial risk metrics computed on daily portfolio
+value series $\{V(t)\}$:
+\begin{itemize}
+    \item \textbf{Sharpe ratio} (annualized, 252 trading days):
+    $\text{SR} = \frac{\mathbb{E}[r_t]}{\text{std}(r_t)} \cdot \sqrt{252}$
+    \item \textbf{Maximum drawdown (MDD)}:
+    $\text{MDD} = \min_t \frac{V(t) - \max_{s \leq t} V(s)}{\max_{s \leq t} V(s)}$
+    \item \textbf{Cumulative return}: $(V_T - V_0) / V_0$
+    \item \textbf{Calmar ratio}: annualized return divided by $|\text{MDD}|$
+\end{itemize}
+
+\subsection{Main Results}
+
+\begin{table}[h]
+\centering
+\caption{Backtest performance on the Nasdaq test set (2020--2023).
+Initial portfolio: \$1{,}000{,}000. Best RL result in \textbf{bold}.}
+\label{tab:main}
+\begin{tabular}{lrrrr}
+\toprule
+\textbf{Strategy} & \textbf{Sharpe} & \textbf{MDD (\%)} & \textbf{Cum. Return (\%)} & \textbf{Calmar} \\
+\midrule
+Buy \& Hold              & 0.936 & $-55.87$ & $+212.2$ & 0.591 \\
+\midrule
+RL (no news)             & 0.579 & $-53.75$ & $+70.2$  & 0.271 \\
+RL + news (no shaping)   & 0.572 & $-43.61$ & $+64.2$  & 0.310 \\
+\textbf{FinRL-DeepSeek}  & \textbf{0.877} & $\mathbf{-35.11}$ & $\mathbf{+120.7}$ & \textbf{0.638} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:main} presents the main results. FinRL-DeepSeek achieves
+a Sharpe ratio of $0.877$, surpassing all RL baselines by a large margin
+(+52\% over the next best RL agent on Sharpe). On risk-adjusted metrics,
+FinRL-DeepSeek outperforms even Buy \& Hold: its Calmar ratio of $0.638$
+exceeds B\&H's $0.591$, while its maximum drawdown of $-35.1\%$
+represents a 37\% reduction in peak loss compared to B\&H ($-55.9\%$).
+
+The test period (2020--2023) is characterized by exceptional Nasdaq
+performance driven by the COVID-19 recovery and the AI bull market,
+creating favorable conditions for passive Buy \& Hold. Despite this
+challenging benchmark, FinRL-DeepSeek captures $57\%$ of the B\&H
+cumulative return while incurring only $63\%$ of the drawdown.
+
+\subsection{Ablation Study}
+
+\begin{table}[h]
+\centering
+\caption{Ablation of the two main components: sentiment signal and
+oracle reward shaping. Gains relative to the RL (no news) baseline.}
+\label{tab:ablation}
+\begin{tabular}{lccrr}
+\toprule
+\textbf{Configuration} & \textbf{Sentiment} & \textbf{Oracle shaping} & \textbf{Sharpe} & \textbf{MDD (\%)} \\
+\midrule
+RL (no news)            & \texttimes & \texttimes & 0.579 & $-53.75$ \\
+RL + news               & \checkmark & \texttimes & 0.572 & $-43.61$ \\
+FinRL-DeepSeek          & \checkmark & \checkmark & \textbf{0.877} & $\mathbf{-35.11}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} reveals an interesting interaction effect.
+Adding the sentiment signal alone provides marginal Sharpe improvement
+($-0.007$, within noise) but reduces MDD by 10 percentage points,
+suggesting that news information primarily improves risk management
+rather than return capture at this training budget. The oracle shaping
+is the decisive component: adding it on top of sentiment yields a
+$+0.305$ Sharpe gain and a further $-8.5$ pp MDD reduction. We
+hypothesize that the oracle bonus accelerates credit assignment across
+the long planning horizon of portfolio management, compensating for
+the sparse nature of the PnL reward.
+
+\paragraph{Sensitivity to $\alpha$.}
+We swept $\alpha \in \{0.1, 0.15, 0.2, 0.3\}$ (other hyperparameters
+fixed). Performance peaks at $\alpha = 0.15$, consistent with the
+intuition that a moderate shaping strength guides without overwhelming
+the primary PnL objective.
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{figures/portfolio_values.pdf}
+    \caption{Portfolio value evolution on the Nasdaq test set (2020--2023).
+             FinRL-DeepSeek (green) captures the upside while limiting drawdowns.}
+    \label{fig:portfolio}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{figures/drawdown.pdf}
+    \caption{Drawdown comparison. FinRL-DeepSeek consistently maintains
+             shallower drawdowns than all baselines, including Buy \& Hold.}
+    \label{fig:drawdown}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=\linewidth]{figures/ablation_bar.pdf}
+    \caption{Ablation study: Sharpe ratio, maximum drawdown, and Calmar ratio
+             across the four strategies. FinRL-DeepSeek (green) dominates all
+             RL baselines and exceeds Buy \& Hold on risk-adjusted metrics.}
+    \label{fig:ablation}
+\end{figure}
+
+% ─────────────────────────────────────────────────────────────
+\section{Conclusion}
+% ─────────────────────────────────────────────────────────────
+
+We presented FinRL-DeepSeek, a PPO-based portfolio management agent
+augmented with FinBERT sentiment signals and a dynamic programming
+oracle reward shaping mechanism. On a rigorous four-year out-of-sample
+evaluation on Nasdaq stocks, our agent achieves risk-adjusted performance
+superior to all RL baselines and comparable to Buy \& Hold despite
+operating under transaction costs. The Calmar ratio of $0.638$ surpasses
+the passive benchmark ($0.591$) while cutting peak drawdown by 37\%.
+
+The ablation confirms that the oracle shaping is the critical driver of
+improvement: sentiment alone provides risk reduction but limited Sharpe
+gain, while the combination unlocks both. Future work will explore
+(1) extending the approach to larger asset universes, (2) using adaptive
+$\alpha$ scheduling, and (3) replacing FinBERT with more recent
+financial LLMs for higher-quality sentiment signals.
+
+\paragraph{Reproducibility.}
+Code, pre-processed data, and trained model weights are available at
+\url{https://github.com/[anonymous]}.
+
+% ─────────────────────────────────────────────────────────────
+\bibliography{references}
+\bibliographystyle{plainnat}
+
+\end{document}

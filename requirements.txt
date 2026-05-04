@@ -1,0 +1,7 @@
+gymnasium>=0.29.0
+stable-baselines3>=2.3.0
+numpy>=1.26.0
+pandas>=2.1.0
+openai>=1.30.0        # client Groq (compatible OpenAI API)
+pyarrow>=15.0.0       # lecture parquet
+tensorboard>=2.17.0   # logs PPO
