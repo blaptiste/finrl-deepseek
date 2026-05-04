@@ -26,16 +26,16 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 STRATEGIES = {
     "Buy & Hold"              : ("Buy_&_Hold.npy",              "#2c7bb6", "-",  2.0),
-    "RL sans news"            : ("RL_sans_news.npy",            "#636363", "--", 1.2),
-    "RL + news (sans shaping)": ("RL_plus_news_sans_shaping.npy","#d7191c", "-.", 1.2),
-    "FinRL-DeepSeek"          : ("FinRL-DeepSeek.npy",          "#1a9641", "-",  2.0),
+    "RL (no news)"            : ("RL_sans_news.npy",            "#636363", "--", 1.2),
+    "RL + news (no shaping)"  : ("RL_plus_news_sans_shaping.npy","#d7191c", "-.", 1.2),
+    "FinRL-Sentiment"         : ("FinRL-DeepSeek.npy",          "#1a9641", "-",  2.0),
 }
 
 METRICS = {
     "Buy & Hold"              : dict(sharpe=0.936, mdd=-55.87, calmar=0.591),
-    "RL sans news"            : dict(sharpe=0.579, mdd=-53.75, calmar=0.271),
-    "RL + news\n(sans shaping)": dict(sharpe=0.572, mdd=-43.61, calmar=0.310),
-    "FinRL-DeepSeek"          : dict(sharpe=0.877, mdd=-35.11, calmar=0.638),
+    "RL (no news)"            : dict(sharpe=0.579, mdd=-53.75, calmar=0.271),
+    "RL + news\n(no shaping)" : dict(sharpe=0.572, mdd=-43.61, calmar=0.310),
+    "FinRL-Sentiment"         : dict(sharpe=0.877, mdd=-35.11, calmar=0.638),
 }
 
 STYLE = {
